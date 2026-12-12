@@ -33,6 +33,7 @@ import app.olauncher.helper.openAppInfo
 import app.olauncher.helper.openSearch
 import app.olauncher.helper.openUrl
 import app.olauncher.helper.showKeyboard
+import app.olauncher.helper.showStatusBar
 import app.olauncher.helper.showToast
 import app.olauncher.helper.uninstall
 
@@ -383,6 +384,9 @@ class AppDrawerFragment : BaseFragment() {
     override fun onStart() {
         super.onStart()
         cachedIsCjkKeyboard = null
+        // With the status bar hidden, opening the keyboard leaves a blank white strip where the
+        // status bar would be (seen with Gboard), so show it here; the home screen re-hides it on resume
+        requireActivity().window.showStatusBar()
         binding.search.showKeyboard(prefs.autoShowKeyboard)
     }
 

@@ -56,6 +56,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val screenTimeValue = MutableLiveData<String>()
     private var screenTimeJob: Job? = null
 
+    private var appListJob: Job? = null
+    private var loadedWithHiddenApps = false
+    private var appListLoadedAt = 0L
+
     val privateSpaceApps = MutableLiveData<List<AppModel>?>()
     val privateSpaceLocked = MutableLiveData<Boolean>()
     val privateSpaceAvailable = MutableLiveData<Boolean>()
@@ -398,13 +402,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun getAppList(includeHiddenApps: Boolean = false) {
-        viewModelScope.launch {
-            val apps = getAppsList(appContext, prefs, includeRegularApps = true, includeHiddenApps)
-            appList.value = apps
+    /**
+     * Loads the app list, reusing the last result unless it is stale: [force] is set, the
+     * hidden-apps mode differs, or it is older than an hour (so the "new app" marker expires).
+     * Package and shortcut changes call [invalidateAppList] instead of relying on a reload on every resume.
+     */
+    fun getAppList(includeHiddenApps: Boolean = false, force: Boolean = false) {
+        val isCacheValid = !force
+                && appListLoadedAt > 0L
+                && loadedWithHiddenApps == includeHiddenApps
+                && appListLoadedAt.hasBeenMinutes(APP_LIST_MAX_AGE_MINUTES).not()
+        if (isCacheValid) return
+
+        loadedWithHiddenApps = includeHiddenApps
+        appListLoadedAt = System.currentTimeMillis()
+        appListJob?.cancel()
+        appListJob = viewModelScope.launch {
+            appList.value = getAppsList(appContext, prefs, includeRegularApps = true, includeHiddenApps)
         }
         getPrivateSpaceAppList()
     }
+
+    fun invalidateAppList() = getAppList(loadedWithHiddenApps, force = true)
 
     fun getHiddenApps() {
         viewModelScope.launch {
@@ -475,10 +494,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun getPrivateSpaceAppList() {
         viewModelScope.launch {
-            val handle = getPrivateSpaceUserHandle(appContext)
+            val handle = withContext(Dispatchers.IO) { getPrivateSpaceUserHandle(appContext) }
             privateSpaceAvailable.value = handle != null
             if (handle != null) {
-                privateSpaceLocked.value = isPrivateSpaceLocked(appContext, handle)
+                privateSpaceLocked.value = withContext(Dispatchers.IO) { isPrivateSpaceLocked(appContext, handle) }
                 privateSpaceApps.value = getPrivateSpaceApps(appContext, prefs)
             } else {
                 privateSpaceLocked.value = true
@@ -531,5 +550,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 e.printStackTrace()
             }
         }
+    }
+
+    private companion object {
+        const val APP_LIST_MAX_AGE_MINUTES = 60
     }
 }

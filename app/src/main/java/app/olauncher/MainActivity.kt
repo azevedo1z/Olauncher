@@ -104,7 +104,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         initObservers(viewModel)
-        viewModel.getAppList()
+        // The view model outlives activity recreation (e.g. a locale change), so reload labels here
+        viewModel.getAppList(force = true)
         registerShortcutCallback()
         setupOrientation()
 
@@ -127,41 +128,46 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        restartLauncherOrCheckTheme()
+        checkTheme()
     }
 
     override fun onResume() {
         super.onResume()
         isResumed = true
         viewModel.isPrivateSpaceToggling = false
+        // No-op while the cached list is fresh; package callbacks keep it up to date
         viewModel.getAppList()
     }
 
     private fun registerShortcutCallback() {
         val launcherApps = getSystemService(LauncherApps::class.java)
         launcherAppsCallback = object : LauncherApps.Callback() {
-            override fun onPackageRemoved(packageName: String, user: android.os.UserHandle) = Unit
-            override fun onPackageAdded(packageName: String, user: android.os.UserHandle) = Unit
-            override fun onPackageChanged(packageName: String, user: android.os.UserHandle) = Unit
+            override fun onPackageRemoved(packageName: String, user: android.os.UserHandle) =
+                viewModel.invalidateAppList()
+
+            override fun onPackageAdded(packageName: String, user: android.os.UserHandle) =
+                viewModel.invalidateAppList()
+
+            override fun onPackageChanged(packageName: String, user: android.os.UserHandle) =
+                viewModel.invalidateAppList()
+
             override fun onPackagesAvailable(
                 packageNames: Array<out String>,
                 user: android.os.UserHandle,
                 replacing: Boolean,
-            ) = Unit
+            ) = viewModel.invalidateAppList()
 
             override fun onPackagesUnavailable(
                 packageNames: Array<out String>,
                 user: android.os.UserHandle,
                 replacing: Boolean,
-            ) = Unit
+            ) = viewModel.invalidateAppList()
 
             override fun onShortcutsChanged(
                 packageName: String,
                 shortcuts: MutableList<ShortcutInfo>,
                 user: android.os.UserHandle,
-            ) {
-                viewModel.getAppList()
-            }
+            ) = viewModel.invalidateAppList()
         }
         launcherApps.registerCallback(launcherAppsCallback!!)
     }
@@ -363,13 +369,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun restartLauncherOrCheckTheme(forceRestart: Boolean = false) {
-        if (forceRestart || prefs.launcherRestartTimestamp.hasBeenHours(4)) {
-            prefs.launcherRestartTimestamp = System.currentTimeMillis()
-            cacheDir.deleteRecursively()
-            recreate()
-        } else
-            checkTheme()
+    private fun restartLauncher() {
+        prefs.launcherRestartTimestamp = System.currentTimeMillis()
+        cacheDir.deleteRecursively()
+        recreate()
     }
 
     private fun checkTheme() {
@@ -381,7 +384,7 @@ class MainActivity : AppCompatActivity() {
                         || (prefs.appTheme == AppCompatDelegate.MODE_NIGHT_NO && getColorFromAttr(R.attr.primaryColor) != getColor(R.color.black))
             // If recreating doesn't fix the theme (e.g. an OEM ROM overriding it), don't recreate in an endless loop (#734)
             if (themeMismatch && prefs.launcherRestartTimestamp.hasBeenMinutes(1))
-                restartLauncherOrCheckTheme(true)
+                restartLauncher()
         }
     }
 

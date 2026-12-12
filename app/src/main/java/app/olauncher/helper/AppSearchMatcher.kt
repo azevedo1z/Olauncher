@@ -11,13 +11,23 @@ private val separatorsRegex = Regex("[-_+,.`'\\s\\p{Z}]")
  * (diacritics stripped, separator characters removed) — e.g. "cafe" matches
  * "Café", and "googlemaps" matches "Google Maps".
  */
-fun appLabelMatches(appLabel: String, query: CharSequence): Boolean {
-    if (appLabel.contains(query.trim(), true)) return true
-    val normalizedQuery = query.normalizeForSearch()
-    return normalizedQuery.isNotEmpty() && appLabel.normalizeForSearch().contains(normalizedQuery, true)
+fun appLabelMatches(appLabel: String, query: CharSequence): Boolean =
+    AppSearchQuery(query).matches(appLabel, appLabel.normalizeForSearch())
+
+/**
+ * A search query normalised once, so filtering the whole app list per keystroke does not
+ * re-normalise the query for every app. Pass each label's cached [normalizeForSearch] form.
+ */
+class AppSearchQuery(query: CharSequence) {
+    private val trimmedQuery = query.trim()
+    private val normalizedQuery = query.normalizeForSearch()
+
+    fun matches(appLabel: String, normalizedAppLabel: String): Boolean =
+        appLabel.contains(trimmedQuery, true)
+                || (normalizedQuery.isNotEmpty() && normalizedAppLabel.contains(normalizedQuery, true))
 }
 
-private fun CharSequence.normalizeForSearch(): String =
+fun CharSequence.normalizeForSearch(): String =
     Normalizer.normalize(this, Normalizer.Form.NFD)
         .replace(diacriticsRegex, "")
         .replace(separatorsRegex, "")

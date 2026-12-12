@@ -16,6 +16,7 @@ import android.os.UserHandle
 import android.provider.Settings
 import android.telephony.TelephonyManager
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -51,11 +52,22 @@ fun View.hideKeyboard() {
 
 fun View.showKeyboard(show: Boolean = true) {
     if (show.not()) return
-    if (this.requestFocus())
-        postDelayed({
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, InputMethodManager.HIDE_IMPLICIT_ONLY)
-        }, 100)
+    if (this.requestFocus().not()) return
+    // A container like SearchView hands focus to its inner text field, which is what the IME serves
+    val editor = findFocus() ?: this
+    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    // The IME ignores requests from a window without focus, e.g. while a screen is still opening
+    if (hasWindowFocus()) {
+        post { imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT) }
+        return
+    }
+    viewTreeObserver.addOnWindowFocusChangeListener(object : ViewTreeObserver.OnWindowFocusChangeListener {
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+            if (hasFocus.not()) return
+            viewTreeObserver.removeOnWindowFocusChangeListener(this)
+            if (editor.hasFocus()) imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+        }
+    })
 }
 
 

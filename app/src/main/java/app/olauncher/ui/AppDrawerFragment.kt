@@ -33,6 +33,7 @@ import app.olauncher.helper.openAppInfo
 import app.olauncher.helper.openSearch
 import app.olauncher.helper.openUrl
 import app.olauncher.helper.showKeyboard
+import app.olauncher.helper.showStatusBar
 import app.olauncher.helper.showToast
 import app.olauncher.helper.uninstall
 
@@ -188,16 +189,14 @@ class AppDrawerFragment : BaseFragment() {
                         }
                     }
                 }
-                viewModel.getAppList()
+                viewModel.getAppList(force = true)
             },
-            appHideListener = { appModel, position ->
+            appHideListener = { appModel ->
                 if (appModel is AppModel.PinnedShortcut) {
                     requireContext().showToast("Hiding pinned shortcuts is not supported")
                     return@AppDrawerAdapter
                 }
-                adapter.appFilteredList.removeAt(position)
-                adapter.notifyItemRemoved(position)
-                adapter.appsList.remove(appModel)
+                adapter.removeApp(appModel)
 
                 val newSet = mutableSetOf<String>()
                 newSet.addAll(prefs.hiddenApps)
@@ -215,7 +214,7 @@ class AppDrawerFragment : BaseFragment() {
                     viewModel.showDialog.postValue(Constants.Dialog.HIDDEN)
                     findNavController().navigate(R.id.action_appListFragment_to_settingsFragment2)
                 }
-                viewModel.getAppList()
+                viewModel.getAppList(force = true)
                 viewModel.getHiddenApps()
             },
             appRenameListener = { appModel, renameLabel ->
@@ -225,7 +224,7 @@ class AppDrawerFragment : BaseFragment() {
                     else -> return@AppDrawerAdapter
                 }
                 prefs.setAppRenameLabel(identifier, renameLabel)
-                viewModel.getAppList()
+                viewModel.getAppList(force = true)
             },
             privateSpaceToggleListener = {
                 viewModel.togglePrivateSpaceLock()
@@ -267,24 +266,38 @@ class AppDrawerFragment : BaseFragment() {
         if (flag == Constants.FLAG_HIDDEN_APPS) {
             viewModel.hiddenApps.observe(viewLifecycleOwner) {
                 it?.let {
-                    adapter.setAppList(it.toMutableList())
+                    adapter.setAppList(it)
                 }
             }
         } else {
+            // Build the list once from the cached values; the observers below then skip the
+            // values LiveData replays on subscribe, instead of rebuilding the list 4 times
+            currentAppList = viewModel.appList.value
+            if (flag == Constants.FLAG_LAUNCH_APP) {
+                currentPrivateSpaceAvailable = viewModel.privateSpaceAvailable.value ?: false
+                currentPrivateSpaceLocked = viewModel.privateSpaceLocked.value ?: true
+                currentPrivateSpaceApps = viewModel.privateSpaceApps.value
+            }
+            updateCombinedAppList()
+
             viewModel.appList.observe(viewLifecycleOwner) {
+                if (it === currentAppList) return@observe
                 currentAppList = it
                 updateCombinedAppList()
             }
             if (flag == Constants.FLAG_LAUNCH_APP) {
                 viewModel.privateSpaceAvailable.observe(viewLifecycleOwner) {
+                    if (it == currentPrivateSpaceAvailable) return@observe
                     currentPrivateSpaceAvailable = it
                     updateCombinedAppList()
                 }
                 viewModel.privateSpaceLocked.observe(viewLifecycleOwner) {
+                    if (it == currentPrivateSpaceLocked) return@observe
                     currentPrivateSpaceLocked = it
                     updateCombinedAppList()
                 }
                 viewModel.privateSpaceApps.observe(viewLifecycleOwner) {
+                    if (it === currentPrivateSpaceApps) return@observe
                     currentPrivateSpaceApps = it
                     updateCombinedAppList()
                 }
@@ -303,8 +316,9 @@ class AppDrawerFragment : BaseFragment() {
             }
         }
 
-        adapter.setAppList(combined)
-        adapter.filter.filter(binding.search.query)
+        val query = binding.search.query
+        adapter.setAppList(combined, submit = query.isNullOrBlank())
+        if (!query.isNullOrBlank()) adapter.filter.filter(query)
     }
 
     private fun initClickListeners() {
@@ -370,6 +384,9 @@ class AppDrawerFragment : BaseFragment() {
     override fun onStart() {
         super.onStart()
         cachedIsCjkKeyboard = null
+        // With the status bar hidden, opening the keyboard leaves a blank white strip where the
+        // status bar would be (seen with Gboard), so show it here; the home screen re-hides it on resume
+        requireActivity().window.showStatusBar()
         binding.search.showKeyboard(prefs.autoShowKeyboard)
     }
 

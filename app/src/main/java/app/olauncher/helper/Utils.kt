@@ -74,8 +74,8 @@ suspend fun getAppsList(
         val appList: MutableList<AppModel> = mutableListOf()
 
         try {
-            if (!Prefs(context).hiddenAppsUpdated) upgradeHiddenApps(Prefs(context))
-            val hiddenApps = Prefs(context).hiddenApps
+            if (!prefs.hiddenAppsUpdated) upgradeHiddenApps(prefs)
+            val hiddenApps = prefs.hiddenApps
 
             val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
             val launcherApps =
@@ -93,11 +93,12 @@ suspend fun getAppsList(
                 }
                 for (app in activityList) {
                     try {
+                        // Loading a label is costly, so do it at most once per app
                         val appLabelShown = prefs.getAppRenameLabel(app.applicationInfo.packageName)
                             .ifBlank { app.label.toString() }
                         val appModel = AppModel.App(
                             appLabel = appLabelShown,
-                            key = collator.getCollationKey(app.label.toString()),
+                            key = collator.getCollationKey(appLabelShown),
                             appPackage = app.applicationInfo.packageName,
                             activityClassName = app.componentName.className,
                             isNew = (System.currentTimeMillis() - app.firstInstallTime) < Constants.ONE_HOUR_IN_MILLIS,
@@ -134,7 +135,8 @@ suspend fun getAppsList(
                 appList.addAll(pinned)
             }
 
-            appList.sortWith(compareBy(collator) { it.appLabel })
+            // Sorts by the precomputed collation keys (AppModel.compareTo), not by re-collating labels
+            appList.sort()
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -256,7 +258,7 @@ suspend fun getPrivateSpaceApps(
                 appList.add(
                     AppModel.App(
                         appLabel = appLabelShown,
-                        key = collator.getCollationKey(app.label.toString()),
+                        key = collator.getCollationKey(appLabelShown),
                         appPackage = app.applicationInfo.packageName,
                         activityClassName = app.componentName.className,
                         isNew = false,
@@ -264,7 +266,7 @@ suspend fun getPrivateSpaceApps(
                     )
                 )
             }
-            appList.sortWith(compareBy(collator) { it.appLabel })
+            appList.sort()
         } catch (e: Exception) {
             e.printStackTrace()
         }

@@ -3,8 +3,6 @@ package app.olauncher.ui
 import android.content.Context
 import android.content.pm.LauncherApps
 import android.os.UserHandle
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -20,7 +18,7 @@ import app.olauncher.data.AppModel
 import app.olauncher.data.Constants
 import app.olauncher.databinding.AdapterAppDrawerBinding
 import app.olauncher.databinding.AdapterPrivateSpaceHeaderBinding
-import app.olauncher.helper.appLabelMatches
+import app.olauncher.helper.AppSearchQuery
 import app.olauncher.helper.hideKeyboard
 import app.olauncher.helper.isSystemApp
 import app.olauncher.helper.showKeyboard
@@ -31,7 +29,7 @@ class AppDrawerAdapter(
     private val appClickListener: (AppModel) -> Unit,
     private val appInfoListener: (AppModel) -> Unit,
     private val appDeleteListener: (AppModel) -> Unit,
-    private val appHideListener: (AppModel, Int) -> Unit,
+    private val appHideListener: (AppModel) -> Unit,
     private val appRenameListener: (AppModel, String) -> Unit,
     private val privateSpaceToggleListener: () -> Unit = {},
     private val privateSpaceSettingsListener: () -> Unit = {},
@@ -59,18 +57,24 @@ class AppDrawerAdapter(
         }
     }
 
-    private var autoLaunch = true
-    private var isBangSearch = false
     private var autoLaunchedQuery: String? = null
+    @Volatile
     var allowAutoLaunch = true
     private val appFilter = createAppFilter()
     private val myUserHandle = android.os.Process.myUserHandle()
 
-    var appsList: MutableList<AppModel> = mutableListOf()
-    var appFilteredList: MutableList<AppModel> = mutableListOf()
+    // Read by the filter's worker thread, so these lists are replaced, never mutated in place
+    @Volatile
+    var appsList: List<AppModel> = emptyList()
+        private set
+    var appFilteredList: List<AppModel> = emptyList()
+        private set
+
+    // Per-query flags travel with the filter results, so a later query can't overwrite them first
+    private class FilterOutput(val apps: List<AppModel>, val autoLaunch: Boolean, val isBangSearch: Boolean)
 
     override fun getItemViewType(position: Int): Int {
-        return when (appFilteredList.getOrNull(position)) {
+        return when (currentList.getOrNull(position)) {
             is AppModel.PrivateSpaceHeader -> VIEW_TYPE_PRIVATE_HEADER
             else -> VIEW_TYPE_APP
         }
@@ -98,8 +102,9 @@ class AppDrawerAdapter(
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         try {
-            if (appFilteredList.isEmpty() || position == RecyclerView.NO_POSITION) return
-            val appModel = appFilteredList[holder.bindingAdapterPosition]
+            if (position == RecyclerView.NO_POSITION) return
+            // Bind from the list RecyclerView is showing; appFilteredList can be ahead of it while a diff runs
+            val appModel = getItem(position)
             when (holder) {
                 is PrivateSpaceHeaderViewHolder -> {
                     holder.bind(
@@ -131,40 +136,42 @@ class AppDrawerAdapter(
     private fun createAppFilter(): Filter {
         return object : Filter() {
             override fun performFiltering(charSearch: CharSequence?): FilterResults {
-                isBangSearch = charSearch?.startsWith("!") ?: false
-                autoLaunch = allowAutoLaunch && (charSearch?.startsWith(" ")?.not() ?: true)
-
-                val appFilteredList = (if (charSearch.isNullOrBlank()) appsList
-                else appsList.filter { app ->
-                    app !is AppModel.PrivateSpaceHeader && appLabelMatches(app.appLabel, charSearch)
-                } as MutableList<AppModel>)
+                val source = appsList
+                val apps = if (charSearch.isNullOrBlank()) source
+                else {
+                    val query = AppSearchQuery(charSearch)
+                    source.filter { app ->
+                        app !is AppModel.PrivateSpaceHeader && query.matches(app.appLabel, app.normalizedLabel)
+                    }
+                }
 
                 val filterResults = FilterResults()
-                filterResults.values = appFilteredList
+                filterResults.values = FilterOutput(
+                    apps = apps,
+                    autoLaunch = allowAutoLaunch && (charSearch?.startsWith(" ")?.not() ?: true),
+                    isBangSearch = charSearch?.startsWith("!") ?: false,
+                )
                 return filterResults
             }
 
-            @Suppress("UNCHECKED_CAST")
             override fun publishResults(constraint: CharSequence?, results: FilterResults?) {
-                results?.values?.let {
-                    val items = it as MutableList<AppModel>
-                    appFilteredList = items
-                    submitList(appFilteredList) {
-                        autoLaunch(constraint?.toString())
-                    }
+                val output = results?.values as? FilterOutput ?: return
+                appFilteredList = output.apps
+                submitList(output.apps) {
+                    autoLaunch(constraint?.toString(), output)
                 }
             }
         }
     }
 
-    private fun autoLaunch(query: String?) {
+    private fun autoLaunch(query: String?, output: FilterOutput) {
         // App list refreshes re-run the current query, so launch only once until it changes
         if (query == autoLaunchedQuery) return
         autoLaunchedQuery = null
         try {
             if (itemCount == 1
-                && autoLaunch
-                && isBangSearch.not()
+                && output.autoLaunch
+                && output.isBangSearch.not()
                 && flag == Constants.FLAG_LAUNCH_APP
                 && appFilteredList.isNotEmpty()
                 && appFilteredList[0] !is AppModel.PrivateSpaceHeader
@@ -179,21 +186,31 @@ class AppDrawerAdapter(
         }
     }
 
-    fun setAppList(appsList: MutableList<AppModel>) {
-        // Add empty app for bottom padding in recyclerview and assign to list
-        appsList.add(
-            AppModel.App(
-                appLabel = "",
-                key = null,
-                appPackage = "",
-                activityClassName = "",
-                isNew = false,
-                user = android.os.Process.myUserHandle()
-            )
+    /**
+     * Replaces the app list. With [submit] false the list is only stored, for a caller that
+     * re-runs the current search right after, which avoids showing the unfiltered list first.
+     */
+    fun setAppList(appsList: List<AppModel>, submit: Boolean = true) {
+        // Add empty app for bottom padding in recyclerview
+        val withPadding = appsList + AppModel.App(
+            appLabel = "",
+            key = null,
+            appPackage = "",
+            activityClassName = "",
+            isNew = false,
+            user = myUserHandle
         )
-        this.appsList = appsList
-        this.appFilteredList = appsList
-        submitList(appsList)
+        this.appsList = withPadding
+        if (submit) {
+            this.appFilteredList = withPadding
+            submitList(withPadding)
+        }
+    }
+
+    fun removeApp(appModel: AppModel) {
+        appsList = appsList - appModel
+        appFilteredList = appFilteredList - appModel
+        submitList(appFilteredList)
     }
 
     fun launchFirstInList() {
@@ -227,7 +244,7 @@ class AppDrawerAdapter(
             clickListener: (AppModel) -> Unit,
             appDeleteListener: (AppModel) -> Unit,
             appInfoListener: (AppModel) -> Unit,
-            appHideListener: (AppModel, Int) -> Unit,
+            appHideListener: (AppModel) -> Unit,
             appRenameListener: (AppModel, String) -> Unit,
         ) = with(binding) {
             appHideLayout.visibility = View.GONE
@@ -287,23 +304,6 @@ class AppDrawerAdapter(
             etAppRename.onFocusChangeListener = View.OnFocusChangeListener { _, hasFocus ->
                 appTitle.visibility = if (hasFocus) View.INVISIBLE else View.VISIBLE
             }
-            etAppRename.addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) {
-                    etAppRename.hint = getAppName(etAppRename.context, appModel.appPackage, appModel.user)
-                }
-
-                override fun beforeTextChanged(
-                    s: CharSequence?,
-                    start: Int,
-                    count: Int,
-                    after: Int,
-                ) {
-                }
-
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    etAppRename.hint = ""
-                }
-            })
             etAppRename.setOnEditorActionListener { _, actionCode, _ ->
                 if (actionCode == EditorInfo.IME_ACTION_DONE) {
                     val renameLabel = etAppRename.text.toString().trim()
@@ -339,7 +339,7 @@ class AppDrawerAdapter(
                 renameLayout.visibility = View.GONE
                 appTitle.visibility = View.VISIBLE
             }
-            appHide.setOnClickListener { appHideListener(appModel, bindingAdapterPosition) }
+            appHide.setOnClickListener { appHideListener(appModel) }
         }
 
         private fun getAppName(context: Context, appPackage: String, user: UserHandle): String {

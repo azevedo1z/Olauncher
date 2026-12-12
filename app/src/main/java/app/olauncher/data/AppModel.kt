@@ -1,6 +1,7 @@
 package app.olauncher.data
 
 import android.os.UserHandle
+import app.olauncher.helper.normalizeForSearch
 import java.text.CollationKey
 
 sealed class AppModel : Comparable<AppModel> {
@@ -9,6 +10,9 @@ sealed class AppModel : Comparable<AppModel> {
     abstract val appPackage: String
     abstract val user: UserHandle
     abstract val isNew: Boolean
+
+    // Computed once per app instead of on every search keystroke
+    val normalizedLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { appLabel.normalizeForSearch() }
 
     data class App(
         override val appLabel: String,
